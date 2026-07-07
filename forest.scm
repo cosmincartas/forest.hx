@@ -200,8 +200,7 @@
              (string? path)
              (not (equal? path *forest-current-path*)))
     (when (forest-reveal-path! path)
-      (set! *forest-current-path* path)
-      (helix.redraw '()))))
+      (set! *forest-current-path* path))))
 
 (define (forest-sync-current-file!)
   (when (forest-should-sync-current-file?)
@@ -390,6 +389,26 @@
   (forest-refresh-search!)
   (set! *forest-cursor* 0)
   (set! *forest-window-start* 0))
+
+(define (forest-clamp-active-position!)
+  (define count (forest-active-count))
+  (if (> count 0)
+      (begin
+        (set! *forest-cursor* (min *forest-cursor* (- count 1)))
+        (set! *forest-window-start* (min *forest-window-start* *forest-cursor*))
+        (when (> *forest-cursor* (+ *forest-window-start* (- *forest-visible-height* 1)))
+          (set! *forest-window-start*
+                (max 0 (- *forest-cursor* (- *forest-visible-height* 1))))))
+      (begin
+        (set! *forest-cursor* 0)
+        (set! *forest-window-start* 0))))
+
+(define (forest-restore-view-on-focus!)
+  (if (forest-searching?)
+      (begin
+        (forest-refresh-search!)
+        (forest-clamp-active-position!))
+      (forest-reveal-current-file!)))
 
 ;; refreshes the view after an eaction like deletion
 (define (forest-refresh-all!)
@@ -884,6 +903,6 @@
 
     [else
      (set! *forest-focused* #f)
-     (forest-reveal-current-file!)
+     (forest-restore-view-on-focus!)
      (set! *forest-focused* #t)
      (push-component! (forest-make-fg-component))]))
