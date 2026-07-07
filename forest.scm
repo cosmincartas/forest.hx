@@ -33,6 +33,8 @@
 (define *forest-all-files* '())
 (define *forest-search-results* '())
 (define *forest-typing?* #f)
+(define *forest-current-path* #f)
+(define *forest-hooks-installed?* #f)
 
 (provide forest-open)
 (provide forest-configure!)
@@ -115,24 +117,77 @@
         (open-up! parent)))
     (open-up! path)))
 
-;; moves the cursor to the file path
+;; moves the cursor to the file path, returning #t when found
 (define (forest-seek-file! path)
-  (when (string? path)
-    (define idx
-      (let loop ([items *forest-tree*] [i 0])
-        (cond [(null? items) #f]
-              [(equal? (car (car items)) path) i]
-              [else (loop (cdr items) (+ i 1))])))
-    (when idx
-      (set! *forest-cursor* idx)
-      (set! *forest-window-start*
-            (max 0 (- idx (forest-half-floor *forest-visible-height*)))))))
+  (if (string? path)
+      (let ([idx
+             (let loop ([items *forest-tree*] [i 0])
+               (cond [(null? items) #f]
+                     [(equal? (car (car items)) path) i]
+                     [else (loop (cdr items) (+ i 1))]))])
+        (if idx
+            (begin
+              (set! *forest-cursor* idx)
+              (set! *forest-window-start*
+                    (max 0 (- idx (forest-half-floor *forest-visible-height*))))
+              #t)
+            #f))
+      #f))
+
+(define (forest-current-document-path)
+  (with-handler
+    (lambda (_) #f)
+    (if (editor-focused-buffer-area)
+        (let* ([focus (editor-focus)]
+               [focus-doc-id (editor->doc-id focus)])
+          (editor-document->path focus-doc-id))
+        #f)))
+
+(define (forest-reveal-path! path)
+  (if (string? path)
+      (begin
+        (forest-open-ancestors-for-file! path)
+        (forest-build-tree!)
+        (forest-seek-file! path))
+      #f))
 
 (define (forest-reveal-current-file!)
-  (define path (editor-document->path (editor->doc-id (editor-focus))))
-  (forest-open-ancestors-for-file! path)
-  (forest-build-tree!)
-  (forest-seek-file! path))
+  (define path (forest-current-document-path))
+  (when (forest-reveal-path! path)
+    (set! *forest-current-path* path)))
+
+(define (forest-should-sync-current-file?)
+  (and *forest-active*
+       (not *forest-typing?*)
+       (not (forest-searching?))))
+
+(define (forest-sync-path! path)
+  (when (and (forest-should-sync-current-file?)
+             (string? path)
+             (not (equal? path *forest-current-path*)))
+    (when (forest-reveal-path! path)
+      (set! *forest-current-path* path)
+      (helix.redraw '()))))
+
+(define (forest-sync-current-file!)
+  (when (forest-should-sync-current-file?)
+    (forest-sync-path! (forest-current-document-path))))
+
+(define (forest-sync-document! doc-id)
+  (forest-sync-path!
+   (with-handler
+     (lambda (_) #f)
+     (editor-document->path doc-id))))
+
+(define (forest-install-hooks!)
+  (unless *forest-hooks-installed?*
+    (set! *forest-hooks-installed?* #t)
+    (register-hook 'document-opened
+                   (lambda (doc-id) (forest-sync-document! doc-id)))
+    (register-hook 'document-focus-lost
+                   (lambda (_doc-id) (forest-sync-current-file!)))
+    (register-hook 'post-command
+                   (lambda (_command-name) (forest-sync-current-file!)))))
 
 ;; flat recursive file list for search
 ;; researches files independent of the fold state
@@ -253,6 +308,7 @@
 (define (forest-close!)
   (set! *forest-active* #f)
   (set! *forest-focused* #f)
+  (set! *forest-current-path* #f)
   (pop-last-component-by-name! "forest-fg")
   (pop-last-component-by-name! "forest-bg")
   (enqueue-thread-local-callback
@@ -620,6 +676,7 @@
 ;;@doc
 ;; Open the file tree
 (define (forest-open)
+  (forest-install-hooks!)
   (cond
     [(not *forest-active*)
      (set! *forest-active* #t)
@@ -629,6 +686,7 @@
      (set! *forest-query* "")
      (set! *forest-search-results* '())
      (set! *forest-typing?* #f)
+     (forest-build-tree!)
      (forest-reveal-current-file!)
      (forest-scan-files!)
      (push-component! (forest-make-bg-component))
