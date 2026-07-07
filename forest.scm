@@ -3,6 +3,7 @@
 (require "helix/editor.scm")
 (require "helix/static.scm")
 (require "helix/ext.scm")
+(require (prefix-in helix.config. "helix/configuration.scm"))
 (require (prefix-in helix. "helix/commands.scm"))
 (require "notify/notify.scm")
 (require "glyph/glyph.scm")
@@ -35,6 +36,10 @@
 (define *forest-typing?* #f)
 (define *forest-current-path* #f)
 (define *forest-hooks-installed?* #f)
+(define *forest-pending-g?* #f)
+(define *forest-jump-active?* #f)
+(define *forest-jump-input* "")
+(define *forest-jump-chars* '())
 
 (provide forest-open)
 (provide forest-configure!)
@@ -225,6 +230,88 @@
     (when (< *forest-cursor* *forest-window-start*)
       (set! *forest-window-start* (- *forest-window-start* 1)))))
 
+(define (forest-cursor-top!)
+  (set! *forest-cursor* 0)
+  (set! *forest-window-start* 0))
+
+(define (forest-cursor-bottom!)
+  (define n (forest-active-count))
+  (when (> n 0)
+    (set! *forest-cursor* (- n 1))
+    (set! *forest-window-start*
+          (max 0 (- *forest-cursor* (- *forest-visible-height* 1))))))
+
+(define *forest-default-jump-label-alphabet* "abcdefghijklmnopqrstuvwxyz")
+
+(define (forest-string->chars s)
+  (let loop ([i 0] [acc '()])
+    (if (>= i (string-length s))
+        (reverse acc)
+        (loop (+ i 1) (cons (string-ref s i) acc)))))
+
+(define (forest-jump-label-alphabet)
+  (define raw
+    (with-handler
+      (lambda (_) *forest-default-jump-label-alphabet*)
+      (helix.config.get-config-option-value "jump-label-alphabet")))
+  (cond
+    [(string? raw) (forest-string->chars raw)]
+    [(list? raw)
+     (filter char?
+             (map (lambda (item)
+                    (cond [(char? item) item]
+                          [(and (string? item) (= (string-length item) 1)) (string-ref item 0)]
+                          [else #f]))
+                  raw))]
+    [else (forest-string->chars *forest-default-jump-label-alphabet*)]))
+
+(define (forest-jump-label-for-index idx)
+  (define base (length *forest-jump-chars*))
+  (define first (quotient idx base))
+  (define second (remainder idx base))
+  (if (< first base)
+      (string-append (string (list-ref *forest-jump-chars* first))
+                     (string (list-ref *forest-jump-chars* second)))
+      ""))
+
+(define (forest-visible-count)
+  (min *forest-visible-height*
+       (max 0 (- (forest-active-count) *forest-window-start*))))
+
+(define (forest-jump-index-for-label label)
+  (let loop ([row 0])
+    (cond [(>= row (forest-visible-count)) #f]
+          [(equal? (forest-jump-label-for-index row) label) (+ *forest-window-start* row)]
+          [else (loop (+ row 1))])))
+
+(define (forest-enter-jump!)
+  (set! *forest-pending-g?* #f)
+  (set! *forest-typing?* #f)
+  (let ([alphabet (forest-jump-label-alphabet)])
+    (set! *forest-jump-chars*
+          (if (null? alphabet)
+              (forest-string->chars *forest-default-jump-label-alphabet*)
+              alphabet)))
+  (set! *forest-jump-active?* #t)
+  (set! *forest-jump-input* ""))
+
+(define (forest-clear-jump!)
+  (set! *forest-jump-active?* #f)
+  (set! *forest-jump-input* ""))
+
+(define (forest-jump-type! ch)
+  (set! *forest-jump-input* (string-append *forest-jump-input* (string ch)))
+  (when (>= (string-length *forest-jump-input*) 2)
+    (define idx (forest-jump-index-for-label *forest-jump-input*))
+    (when idx
+      (set! *forest-cursor* idx)
+      (when (< *forest-cursor* *forest-window-start*)
+        (set! *forest-window-start* *forest-cursor*))
+      (when (> *forest-cursor* (+ *forest-window-start* (- *forest-visible-height* 1)))
+        (set! *forest-window-start*
+              (max 0 (- *forest-cursor* (- *forest-visible-height* 1))))))
+    (forest-clear-jump!)))
+
 (define (forest-current-entry)
   (if (forest-searching?)
       (and (not (null? *forest-search-results*))
@@ -254,12 +341,18 @@
 ;; / starts a new query  and letters stay free for single-key commands
 (define (forest-enter-search!)
   (set! *forest-typing?* #t)
+  (set! *forest-pending-g?* #f)
+  (set! *forest-jump-active?* #f)
+  (set! *forest-jump-input* "")
   (set! *forest-query* "")
   (forest-refresh-search!)
   (set! *forest-cursor* 0)
   (set! *forest-window-start* 0))
 
 (define (forest-clear-search!)
+  (set! *forest-pending-g?* #f)
+  (set! *forest-jump-active?* #f)
+  (set! *forest-jump-input* "")
   (set! *forest-query* "")
   (forest-refresh-search!)
   (set! *forest-cursor* 0)
@@ -309,6 +402,7 @@
   (set! *forest-active* #f)
   (set! *forest-focused* #f)
   (set! *forest-current-path* #f)
+  (forest-clear-jump!)
   (pop-last-component-by-name! "forest-fg")
   (pop-last-component-by-name! "forest-bg")
   (enqueue-thread-local-callback
@@ -518,6 +612,7 @@
   (define hl-style (theme-scope-ref "ui.menu.selected"))
   (define dir-style (theme-scope-ref "ui.text.info"))
   (define dim-style (style-with-dim (theme-scope-ref "ui.text")))
+  (define jump-style (theme-scope-ref "ui.virtual.jump-label"))
 
   ;; no border for cleaner look
   (define panel-area (area x0 0 w h))
@@ -551,6 +646,8 @@
                   (frame-set-string! frame x0 y (make-string w #\space) hl-style))
                 (frame-set-string! frame x0 y icon (glyph-style icon-color #:base row-style))
                 (frame-set-string! frame text-x y (forest-truncate rel avail) row-style)
+                (when *forest-jump-active?*
+                  (frame-set-string! frame text-x y (forest-jump-label-for-index row) jump-style))
                 (loop (cdr items) (+ row 1))))))
       (let ([visible (forest-take (forest-drop *forest-tree* *forest-window-start*)
                                    *forest-visible-height*)])
@@ -571,13 +668,16 @@
             (define row-style (cond [hl? hl-style] [dir? dir-style] [else text-style]))
             (define prefix-w (string-length prefix))
             (define icon-w (string-length icon))
-            (define name-x (+ x0 prefix-w icon-w 1))
+            (define icon-x (+ x0 prefix-w))
+            (define name-x (+ icon-x icon-w 1))
             (define avail (max 0 (- max-text-w prefix-w icon-w 1)))
             (when hl?
               (frame-set-string! frame x0 y (make-string w #\space) hl-style))
             (frame-set-string! frame x0 y prefix row-style)
-            (frame-set-string! frame (+ x0 prefix-w) y icon (glyph-style icon-color #:base row-style))
+            (frame-set-string! frame icon-x y icon (glyph-style icon-color #:base row-style))
             (frame-set-string! frame name-x y (forest-truncate name avail) row-style)
+            (when *forest-jump-active?*
+              (frame-set-string! frame name-x y (forest-jump-label-for-index row) jump-style))
             (loop (cdr items) (+ row 1)))))))
 
 (define (forest-handle-event-bg state event)
@@ -615,50 +715,91 @@
      event-result/consume]
     [else event-result/consume]))
 
+(define (forest-handle-event-jump state event)
+  (define ch (key-event-char event))
+  (cond
+    [(key-event-escape? event)
+     (forest-clear-jump!)
+     event-result/consume]
+    [(key-event-backspace? event)
+     (forest-clear-jump!)
+     event-result/consume]
+    [(char? ch)
+     (forest-jump-type! ch)
+     event-result/consume]
+    [else
+     (forest-clear-jump!)
+     event-result/consume]))
+
 (define (forest-handle-event-command state event)
   (define ch (key-event-char event))
   (cond
-    [(key-event-down? event) (forest-cursor-down!) event-result/consume]
-    [(key-event-up? event) (forest-cursor-up!) event-result/consume]
-    [(key-event-enter? event) (forest-activate!)]
+    [(key-event-down? event) (set! *forest-pending-g?* #f) (forest-cursor-down!) event-result/consume]
+    [(key-event-up? event) (set! *forest-pending-g?* #f) (forest-cursor-up!) event-result/consume]
+    [(key-event-enter? event) (set! *forest-pending-g?* #f) (forest-activate!)]
     [(key-event-tab? event)
+     (set! *forest-pending-g?* #f)
      (define entry (forest-current-entry))
      (when (and entry (is-dir? (car entry))) (forest-toggle-dir! (car entry)))
      event-result/consume]
 
     [(key-event-escape? event)
+     (set! *forest-pending-g?* #f)
      (forest-switch-to-editor!)
      event-result/close] ; pops fg only; bg stays visible
 
     [(and (char? ch) (equal? ch #\/))
+     (set! *forest-pending-g?* #f)
      (forest-enter-search!)
      event-result/consume]
 
     [(key-event-backspace? event)
+     (set! *forest-pending-g?* #f)
      (forest-clear-search!)
      event-result/consume]
 
-    [(and (char? ch) (equal? ch #\j)) (forest-cursor-down!) event-result/consume]
-    [(and (char? ch) (equal? ch #\k)) (forest-cursor-up!) event-result/consume]
+    [(and *forest-pending-g?* (char? ch) (equal? ch #\w))
+     (forest-enter-jump!)
+     event-result/consume]
+    [(and *forest-pending-g?* (char? ch) (equal? ch #\e))
+     (set! *forest-pending-g?* #f)
+     (forest-cursor-bottom!)
+     event-result/consume]
+    [(and (char? ch) (equal? ch #\g))
+     (if *forest-pending-g?*
+         (begin
+           (set! *forest-pending-g?* #f)
+           (forest-cursor-top!))
+         (set! *forest-pending-g?* #t))
+     event-result/consume]
+    [(and (char? ch) (equal? ch #\G))
+     (set! *forest-pending-g?* #f)
+     (forest-cursor-bottom!)
+     event-result/consume]
+
+    [(and (char? ch) (equal? ch #\j)) (set! *forest-pending-g?* #f) (forest-cursor-down!) event-result/consume]
+    [(and (char? ch) (equal? ch #\k)) (set! *forest-pending-g?* #f) (forest-cursor-up!) event-result/consume]
 
     [(and (char? ch) (equal? ch #\q))
+     (set! *forest-pending-g?* #f)
      (forest-close!)
      event-result/close] ; pops fg; forest-close! already popped bg
 
-    [(and (char? ch) (equal? ch #\n)) (forest-prompt-create!) event-result/consume]
-    [(and (char? ch) (equal? ch #\r)) (forest-prompt-rename!) event-result/consume]
-    [(and (char? ch) (equal? ch #\d)) (forest-prompt-delete!) event-result/consume]
-    [(and (char? ch) (equal? ch #\R)) (forest-refresh-all!) event-result/consume]
+    [(and (char? ch) (equal? ch #\n)) (set! *forest-pending-g?* #f) (forest-prompt-create!) event-result/consume]
+    [(and (char? ch) (equal? ch #\r)) (set! *forest-pending-g?* #f) (forest-prompt-rename!) event-result/consume]
+    [(and (char? ch) (equal? ch #\d)) (set! *forest-pending-g?* #f) (forest-prompt-delete!) event-result/consume]
+    [(and (char? ch) (equal? ch #\R)) (set! *forest-pending-g?* #f) (forest-refresh-all!) event-result/consume]
 
-    [(and (char? ch) (or (equal? ch #\+) (equal? ch #\=))) (forest-wider!) event-result/consume]
-    [(and (char? ch) (equal? ch #\-)) (forest-narrower!) event-result/consume]
+    [(and (char? ch) (or (equal? ch #\+) (equal? ch #\=))) (set! *forest-pending-g?* #f) (forest-wider!) event-result/consume]
+    [(and (char? ch) (equal? ch #\-)) (set! *forest-pending-g?* #f) (forest-narrower!) event-result/consume]
 
-    [else event-result/consume])) ; block unknown keys from editor while focused
+    [else (set! *forest-pending-g?* #f) event-result/consume])) ; block unknown keys from editor while focused
 
 (define (forest-handle-event-fg state event)
-  (if *forest-typing?*
-      (forest-handle-event-typing state event)
-      (forest-handle-event-command state event)))
+  (cond
+    [*forest-jump-active?* (forest-handle-event-jump state event)]
+    [*forest-typing?* (forest-handle-event-typing state event)]
+    [else (forest-handle-event-command state event)]))
 
 (define (forest-make-bg-component)
   (new-component! "forest-bg"
@@ -686,6 +827,7 @@
      (set! *forest-query* "")
      (set! *forest-search-results* '())
      (set! *forest-typing?* #f)
+     (forest-clear-jump!)
      (forest-build-tree!)
      (forest-reveal-current-file!)
      (forest-scan-files!)
