@@ -63,6 +63,16 @@
 (define (forest-repeat-str s n)
   (if (<= n 0) "" (string-append s (forest-repeat-str s (- n 1)))))
 
+(define (forest-list-contains? lst item)
+  (cond [(null? lst) #f]
+        [(equal? (car lst) item) #t]
+        [else (forest-list-contains? (cdr lst) item)]))
+
+(define (forest-command-name->string command-name)
+  (cond [(string? command-name) command-name]
+        [(symbol? command-name) (symbol->string command-name)]
+        [else ""]))
+
 ;; strips the workspace prefix so prompts show a short path instead of the full one
 (define (forest-relpath path)
   (define prefix (string-append (helix-find-workspace) (path-separator)))
@@ -163,8 +173,27 @@
 
 (define (forest-should-sync-current-file?)
   (and *forest-active*
+       (not *forest-focused*)
        (not *forest-typing?*)
        (not (forest-searching?))))
+
+(define *forest-view-teardown-commands*
+  '("quit" "q" "quit!" "q!"
+    "quit-all" "qa" "quit-all!" "qa!"
+    "write-quit" "wq" "write-quit!" "wq!"
+    "write-quit-all" "wqa" "xa" "write-quit-all!" "wqa!" "xa!"
+    "exit" "x" "xit" "exit!" "x!" "xit!"
+    "cquit" "cq" "cquit!" "cq!"
+    "buffer-close" "bc" "bclose" "buffer-close!" "bc!" "bclose!"
+    "buffer-close-others" "bco" "bcloseother"
+    "buffer-close-others!" "bco!" "bcloseother!"
+    "buffer-close-all" "bca" "bcloseall"
+    "buffer-close-all!" "bca!" "bcloseall!"
+    "write-buffer-close" "wbc" "write-buffer-close!" "wbc!"))
+
+(define (forest-view-teardown-command? command-name)
+  (forest-list-contains? *forest-view-teardown-commands*
+                         (forest-command-name->string command-name)))
 
 (define (forest-sync-path! path)
   (when (and (forest-should-sync-current-file?)
@@ -184,6 +213,10 @@
      (lambda (_) #f)
      (editor-document->path doc-id))))
 
+(define (forest-post-command-sync! command-name)
+  (unless (forest-view-teardown-command? command-name)
+    (forest-sync-current-file!)))
+
 (define (forest-install-hooks!)
   (unless *forest-hooks-installed?*
     (set! *forest-hooks-installed?* #t)
@@ -192,7 +225,7 @@
     (register-hook 'document-focus-lost
                    (lambda (_doc-id) (forest-sync-current-file!)))
     (register-hook 'post-command
-                   (lambda (_command-name) (forest-sync-current-file!)))))
+                   forest-post-command-sync!)))
 
 ;; flat recursive file list for search
 ;; researches files independent of the fold state
@@ -395,8 +428,8 @@
 ;; the fg component owns every keypress, so a global leader keymap like space+e never
 ;; reaches Helix's keymap layer to re-invoke forest-open
 (define (forest-switch-to-editor!)
-  (pop-last-component-by-name! "forest-fg")
-  (forest-unfocus!))
+  (forest-unfocus!)
+  (pop-last-component-by-name! "forest-fg"))
 
 (define (forest-close!)
   (set! *forest-active* #f)
@@ -821,7 +854,7 @@
   (cond
     [(not *forest-active*)
      (set! *forest-active* #t)
-     (set! *forest-focused* #t)
+     (set! *forest-focused* #f)
      (set! *forest-cursor* 0)
      (set! *forest-window-start* 0)
      (set! *forest-query* "")
@@ -831,6 +864,7 @@
      (forest-build-tree!)
      (forest-reveal-current-file!)
      (forest-scan-files!)
+     (set! *forest-focused* #t)
      (push-component! (forest-make-bg-component))
      (push-component! (forest-make-fg-component))]
 
@@ -838,6 +872,7 @@
      (forest-switch-to-editor!)]
 
     [else
-     (set! *forest-focused* #t)
+     (set! *forest-focused* #f)
      (forest-reveal-current-file!)
+     (set! *forest-focused* #t)
      (push-component! (forest-make-fg-component))]))
