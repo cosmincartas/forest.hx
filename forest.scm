@@ -630,10 +630,20 @@
 (define (forest-panel-x0 rect w)
   (if (equal? *forest-side* 'right) (- (area-width rect) w) 0))
 
+(define (forest-render-focus-separator! frame x h style)
+  (when *forest-focused*
+    (let loop ([y 0])
+      (when (< y h)
+        (frame-set-string! frame x y "│" style)
+        (loop (+ y 1))))))
+
 (define (forest-render-bg state rect frame)
   (define w (min *forest-width* (area-width rect)))
   (define h (area-height rect))
   (define x0 (forest-panel-x0 rect w))
+  (define separator-x (if (equal? *forest-side* 'right) x0 (+ x0 (- w 1))))
+  (define content-x0 (if (equal? *forest-side* 'right) (+ x0 1) x0))
+  (define content-w (max 1 (- w 1)))
   (set! *forest-visible-height* (max 1 (- h *forest-search-height*)))
   (if (equal? *forest-side* 'right)
       (set-editor-clip-right! w)
@@ -651,16 +661,16 @@
   (define panel-area (area x0 0 w h))
   (buffer/clear-with frame panel-area bg-style)
 
-  (define search-area (area x0 0 w *forest-search-height*))
+  (define search-area (area content-x0 0 content-w *forest-search-height*))
   (block/render frame search-area (make-block bg-style bg-style "all" "rounded"))
-  (frame-set-string! frame (+ x0 1) 1 (forest-truncate *forest-query* (- w 2)) text-style)
+  (frame-set-string! frame (+ content-x0 1) 1 (forest-truncate *forest-query* (- content-w 2)) text-style)
 
   (define list-y0 *forest-search-height*)
-  (define max-text-w (- w 1))
+  (define max-text-w (- content-w 1))
 
   (if (forest-searching?)
       (if (null? *forest-search-results*)
-          (frame-set-string! frame (+ x0 1) list-y0 "(no matches)" dim-style)
+          (frame-set-string! frame (+ content-x0 1) list-y0 "(no matches)" dim-style)
           (let ([visible (forest-take (forest-drop *forest-search-results* *forest-window-start*)
                                        *forest-visible-height*)])
             (let loop ([items visible] [row 0])
@@ -673,11 +683,11 @@
                 (define hl? (= abs-idx *forest-cursor*))
                 (define row-style (if hl? hl-style text-style))
                 (define icon-w (string-length icon))
-                (define text-x (+ x0 icon-w 1))
+                (define text-x (+ content-x0 icon-w 1))
                 (define avail (max 0 (- max-text-w icon-w 1)))
                 (when hl?
-                  (frame-set-string! frame x0 y (make-string w #\space) hl-style))
-                (frame-set-string! frame x0 y icon (glyph-style icon-color #:base row-style))
+                  (frame-set-string! frame content-x0 y (make-string content-w #\space) hl-style))
+                (frame-set-string! frame content-x0 y icon (glyph-style icon-color #:base row-style))
                 (frame-set-string! frame text-x y (forest-truncate rel avail) row-style)
                 (when *forest-jump-active?*
                   (frame-set-string! frame text-x y (forest-jump-label-for-index row) jump-style))
@@ -701,17 +711,18 @@
             (define row-style (cond [hl? hl-style] [dir? dir-style] [else text-style]))
             (define prefix-w (string-length prefix))
             (define icon-w (string-length icon))
-            (define icon-x (+ x0 prefix-w))
+            (define icon-x (+ content-x0 prefix-w))
             (define name-x (+ icon-x icon-w 1))
             (define avail (max 0 (- max-text-w prefix-w icon-w 1)))
             (when hl?
-              (frame-set-string! frame x0 y (make-string w #\space) hl-style))
-            (frame-set-string! frame x0 y prefix row-style)
+              (frame-set-string! frame content-x0 y (make-string content-w #\space) hl-style))
+            (frame-set-string! frame content-x0 y prefix row-style)
             (frame-set-string! frame icon-x y icon (glyph-style icon-color #:base row-style))
             (frame-set-string! frame name-x y (forest-truncate name avail) row-style)
             (when *forest-jump-active?*
               (frame-set-string! frame name-x y (forest-jump-label-for-index row) jump-style))
-            (loop (cdr items) (+ row 1)))))))
+            (loop (cdr items) (+ row 1))))))
+  (forest-render-focus-separator! frame separator-x h text-style))
 
 (define (forest-handle-event-bg state event)
   ;; makes the editor receive events while the panel is unfocused
