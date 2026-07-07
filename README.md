@@ -40,6 +40,8 @@ Bind `:forest-open` to a key, e.g. in `init.scm`:
 | Key | Action |
 |-----|--------|
 | `↑` / `↓` / `j` / `k` | Navigate |
+| `gg` / `ge` / `G` | Jump to top / bottom |
+| `gw` | Show jump labels for visible entries |
 | `Enter` | Open the selected file, or toggle the selected directory |
 | `Tab` | Toggle the selected directory (outside search) |
 | `/` | Start typing a fuzzy search query |
