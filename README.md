@@ -13,7 +13,7 @@ forest.hx is a file tree explorer for [Helix](https://github.com/helix-editor/he
 **2. Install forest.hx via forge:**
 
 ```sh
-forge pkg install --git https://github.com/Ra77a3l3-jar/forest.hx.git
+forge pkg install --git https://github.com/cosmincartas/forest.hx.git
 ```
 
 **3. Load the plugin** by adding this to your `init.scm`:
