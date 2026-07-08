@@ -123,6 +123,14 @@
 (define (forest-exact-index n)
   (inexact->exact (floor n)))
 
+(define (forest-max-window-start count)
+  (max 0 (- count *forest-visible-height*)))
+
+(define (forest-centered-window-start idx count)
+  (forest-exact-index
+   (min (forest-max-window-start count)
+        (max 0 (- idx (forest-half-floor *forest-visible-height*))))))
+
 ;; marks every old dir between the workspace root and path as open
 (define (forest-open-ancestors-for-file! path)
   (define ws (helix-find-workspace))
@@ -149,7 +157,7 @@
             (begin
               (set! *forest-cursor* idx)
               (set! *forest-window-start*
-                    (max 0 (- idx (forest-half-floor *forest-visible-height*))))
+                    (forest-centered-window-start idx (length *forest-tree*)))
               #t)
             #f))
       #f))
@@ -281,11 +289,8 @@
 (define (forest-center-cursor!)
   (define count (forest-active-count))
   (when (> count 0)
-    (define max-start (max 0 (- count *forest-visible-height*)))
     (set! *forest-window-start*
-          (min max-start
-               (max 0 (- *forest-cursor*
-                         (forest-half-floor *forest-visible-height*)))))))
+          (forest-centered-window-start *forest-cursor* count))))
 
 (define *forest-default-jump-label-alphabet* "abcdefghijklmnopqrstuvwxyz")
 
@@ -414,10 +419,16 @@
   (if (> count 0)
       (begin
         (set! *forest-cursor* (min *forest-cursor* (- count 1)))
-        (set! *forest-window-start* (min *forest-window-start* *forest-cursor*))
+        (set! *forest-window-start*
+              (forest-exact-index
+               (min (forest-max-window-start count)
+                    *forest-window-start*
+                    *forest-cursor*)))
         (when (> *forest-cursor* (+ *forest-window-start* (- *forest-visible-height* 1)))
           (set! *forest-window-start*
-                (max 0 (- *forest-cursor* (- *forest-visible-height* 1))))))
+                (forest-exact-index
+                 (min (forest-max-window-start count)
+                      (max 0 (- *forest-cursor* (- *forest-visible-height* 1))))))))
       (begin
         (set! *forest-cursor* 0)
         (set! *forest-window-start* 0))))
@@ -435,14 +446,16 @@
   (forest-build-tree!)
   (forest-scan-files!)
   (forest-refresh-search!)
-  (set! *forest-cursor* (min old (max 0 (- (forest-active-count) 1)))))
+  (set! *forest-cursor* (min old (max 0 (- (forest-active-count) 1))))
+  (forest-clamp-active-position!))
 
 (define (forest-toggle-dir! path)
   (set! *forest-directories*
         (hash-insert *forest-directories* path (not (hash-try-get *forest-directories* path))))
   (define old *forest-cursor*)
   (forest-build-tree!)
-  (set! *forest-cursor* (min old (max 0 (- (length *forest-tree*) 1)))))
+  (set! *forest-cursor* (min old (max 0 (- (length *forest-tree*) 1))))
+  (forest-clamp-active-position!))
 
 (define (forest-activate!)
   (define entry (forest-current-entry))
