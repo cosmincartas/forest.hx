@@ -120,6 +120,9 @@
   (let loop ([n n] [h 0])
     (if (< n 2) h (loop (- n 2) (+ h 1)))))
 
+(define (forest-exact-index n)
+  (inexact->exact (floor n)))
+
 ;; marks every old dir between the workspace root and path as open
 (define (forest-open-ancestors-for-file! path)
   (define ws (helix-find-workspace))
@@ -361,10 +364,10 @@
 (define (forest-current-entry)
   (if (forest-searching?)
       (and (not (null? *forest-search-results*))
-           (let ([rel (list-ref *forest-search-results* *forest-cursor*)])
+           (let ([rel (list-ref *forest-search-results* (forest-exact-index *forest-cursor*))])
              (cons (string-append (helix-find-workspace) (path-separator) rel) rel)))
       (and (not (null? *forest-tree*))
-           (list-ref *forest-tree* *forest-cursor*))))
+           (list-ref *forest-tree* (forest-exact-index *forest-cursor*)))))
 
 (define (forest-refresh-search!)
   (set! *forest-search-results*
@@ -733,23 +736,25 @@
     (with-handler
       (lambda (_) 3)
       (helix.config.get-config-option-value "scroll-lines")))
-  (if (number? raw) (max 1 (abs raw)) 3))
+  (if (number? raw) (max 1 (forest-exact-index (abs raw))) 3))
 
 (define (forest-scroll-window! amount direction)
   (define count (forest-active-count))
   (when (> count 0)
     (define max-start (max 0 (- count *forest-visible-height*)))
     (set! *forest-window-start*
-          (cond
-            [(equal? direction 'up) (max 0 (- *forest-window-start* amount))]
-            [(equal? direction 'down) (min max-start (+ *forest-window-start* amount))]
-            [else *forest-window-start*]))
+          (forest-exact-index
+           (cond
+             [(equal? direction 'up) (max 0 (- *forest-window-start* amount))]
+             [(equal? direction 'down) (min max-start (+ *forest-window-start* amount))]
+             [else *forest-window-start*])))
     (when (< *forest-cursor* *forest-window-start*)
-      (set! *forest-cursor* *forest-window-start*))
+      (set! *forest-cursor* (forest-exact-index *forest-window-start*)))
     (when (> *forest-cursor* (+ *forest-window-start* (- *forest-visible-height* 1)))
       (set! *forest-cursor*
-            (min (- count 1)
-                 (+ *forest-window-start* (- *forest-visible-height* 1)))))))
+            (forest-exact-index
+             (min (- count 1)
+                  (+ *forest-window-start* (- *forest-visible-height* 1))))))))
 
 (define (forest-handle-focused-mouse-event state rect event)
   (if rect
