@@ -787,12 +787,16 @@
              event-result/ignore)])
       #f))
 
-(define (forest-render-focus-separator! frame x h style)
-  (when *forest-focused*
-    (let loop ([y 0])
-      (when (< y h)
-        (frame-set-string! frame x y "│" style)
-        (loop (+ y 1))))))
+(define (forest-render-separator! frame x h focused-style unfocused-style)
+  (define style (if *forest-focused* focused-style unfocused-style))
+  (let loop ([y 0])
+    (when (< y h)
+      (frame-set-string! frame x y "│" style)
+      (loop (+ y 1)))))
+
+(define (forest-separator-unfocused-style text-style dir-style)
+  (define dir-fg (style->fg dir-style))
+  (if dir-fg (style-fg text-style dir-fg) text-style))
 
 (define (forest-render-bg state rect frame)
   (set! *forest-last-rect* rect)
@@ -880,7 +884,12 @@
             (when *forest-jump-active?*
               (frame-set-string! frame name-x y (forest-jump-label-for-index row) jump-style))
             (loop (cdr items) (+ row 1))))))
-  (forest-render-focus-separator! frame separator-x h text-style))
+  (forest-render-separator!
+   frame
+   separator-x
+   h
+   text-style
+   (forest-separator-unfocused-style text-style dir-style)))
 
 (define (forest-handle-event-bg state event)
   (if (and (not *forest-focused*)
