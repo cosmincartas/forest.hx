@@ -41,6 +41,7 @@ Bind `:forest-open` to a key, e.g. in `init.scm`:
 |-----|--------|
 | `↑` / `↓` / `j` / `k` | Navigate |
 | `gg` / `ge` / `G` | Jump to top / bottom |
+| `zz` | Center the highlighted entry in the tree |
 | `gw` | Show jump labels for visible entries |
 | `Enter` | Open the selected file, or toggle the selected directory |
 | `Tab` | Toggle the selected directory (outside search) |
@@ -57,4 +58,6 @@ Opening or refocusing the tree reveals and centers whatever file is currently op
 
 ## Notes
 
+- Click inside the panel to focus forest. Clicking a visible row moves the highlight only; press `Enter` to open the highlighted file or toggle the highlighted directory.
+- Mouse wheel scrolling affects forest only after the panel is focused. Click or wheel outside the focused panel to return control to the editor.
 - Requires [notify.hx](https://github.com/chuwy/notify.hx) (pulled in automatically as a dependency) for create/rename/delete notifications.

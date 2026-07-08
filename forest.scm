@@ -37,9 +37,11 @@
 (define *forest-current-path* #f)
 (define *forest-hooks-installed?* #f)
 (define *forest-pending-g?* #f)
+(define *forest-pending-z?* #f)
 (define *forest-jump-active?* #f)
 (define *forest-jump-input* "")
 (define *forest-jump-chars* '())
+(define *forest-last-rect* #f)
 
 (provide forest-open)
 (provide forest-configure!)
@@ -273,6 +275,15 @@
     (set! *forest-window-start*
           (max 0 (- *forest-cursor* (- *forest-visible-height* 1))))))
 
+(define (forest-center-cursor!)
+  (define count (forest-active-count))
+  (when (> count 0)
+    (define max-start (max 0 (- count *forest-visible-height*)))
+    (set! *forest-window-start*
+          (min max-start
+               (max 0 (- *forest-cursor*
+                         (forest-half-floor *forest-visible-height*)))))))
+
 (define *forest-default-jump-label-alphabet* "abcdefghijklmnopqrstuvwxyz")
 
 (define (forest-string->chars s)
@@ -318,6 +329,7 @@
 
 (define (forest-enter-jump!)
   (set! *forest-pending-g?* #f)
+  (set! *forest-pending-z?* #f)
   (set! *forest-typing?* #f)
   (let ([alphabet (forest-jump-label-alphabet)])
     (set! *forest-jump-chars*
@@ -329,7 +341,9 @@
 
 (define (forest-clear-jump!)
   (set! *forest-jump-active?* #f)
-  (set! *forest-jump-input* ""))
+  (set! *forest-jump-input* "")
+  (set! *forest-pending-g?* #f)
+  (set! *forest-pending-z?* #f))
 
 (define (forest-jump-type! ch)
   (set! *forest-jump-input* (string-append *forest-jump-input* (string ch)))
@@ -374,6 +388,7 @@
 (define (forest-enter-search!)
   (set! *forest-typing?* #t)
   (set! *forest-pending-g?* #f)
+  (set! *forest-pending-z?* #f)
   (set! *forest-jump-active?* #f)
   (set! *forest-jump-input* "")
   (set! *forest-query* "")
@@ -383,6 +398,7 @@
 
 (define (forest-clear-search!)
   (set! *forest-pending-g?* #f)
+  (set! *forest-pending-z?* #f)
   (set! *forest-jump-active?* #f)
   (set! *forest-jump-input* "")
   (set! *forest-query* "")
@@ -440,7 +456,9 @@
      event-result/consume]))
 
 (define (forest-unfocus!)
-  (set! *forest-focused* #f))
+  (set! *forest-focused* #f)
+  (set! *forest-pending-g?* #f)
+  (set! *forest-pending-z?* #f))
 
 ;; leaves the tree focused but pops it off the stack, so the editor gets input again
 ;; this has to be reachable from inside forest-handle-event-fg directly: while focused,
@@ -649,6 +667,121 @@
 (define (forest-panel-x0 rect w)
   (if (equal? *forest-side* 'right) (- (area-width rect) w) 0))
 
+(define *forest-mouse-left-down* 0)
+(define *forest-mouse-scroll-down* 10)
+(define *forest-mouse-scroll-up* 11)
+
+(define (forest-panel-width rect)
+  (min *forest-width* (area-width rect)))
+
+(define (forest-panel-bounds rect)
+  (let* ([w (forest-panel-width rect)]
+         [h (area-height rect)]
+         [x0 (forest-panel-x0 rect w)])
+    (list x0 0 (+ x0 (- w 1)) (- h 1))))
+
+(define (forest-mouse-kind? event kind)
+  (and (mouse-event? event) (equal? (event-mouse-kind event) kind)))
+
+(define (forest-mouse-left-down? event)
+  (forest-mouse-kind? event *forest-mouse-left-down*))
+
+(define (forest-mouse-scroll? event)
+  (and (mouse-event? event)
+       (let ([kind (event-mouse-kind event)])
+         (or (equal? kind *forest-mouse-scroll-down*)
+             (equal? kind *forest-mouse-scroll-up*)))))
+
+(define (forest-mouse-inside-panel? rect event)
+  (if (and rect (mouse-event? event))
+      (let* ([bounds (forest-panel-bounds rect)]
+             [x0 (list-ref bounds 0)]
+             [y0 (list-ref bounds 1)]
+             [x1 (list-ref bounds 2)]
+             [y1 (list-ref bounds 3)]
+             [row (event-mouse-row event)]
+             [col (event-mouse-col event)])
+        (and row col
+             (>= col x0) (<= col x1)
+             (>= row y0) (<= row y1)))
+      #f))
+
+(define (forest-mouse-visible-list-index event)
+  (let* ([row (event-mouse-row event)]
+         [relative-row (and row (- row *forest-search-height*))]
+         [idx (and relative-row (+ *forest-window-start* relative-row))])
+    (if (and relative-row
+             (>= relative-row 0)
+             (< relative-row *forest-visible-height*)
+             (< relative-row (forest-visible-count))
+             idx
+             (< idx (forest-active-count)))
+        idx
+        #f)))
+
+(define (forest-select-visible-mouse-row! event)
+  (let ([idx (forest-mouse-visible-list-index event)])
+    (when idx
+      (set! *forest-cursor* idx)
+      (set! *forest-pending-g?* #f)
+      (set! *forest-pending-z?* #f)
+      (forest-clear-jump!))
+    idx))
+
+(define (forest-config-scroll-lines)
+  (define raw
+    (with-handler
+      (lambda (_) 3)
+      (helix.config.get-config-option-value "scroll-lines")))
+  (if (number? raw) (max 1 (abs raw)) 3))
+
+(define (forest-scroll-window! amount direction)
+  (define count (forest-active-count))
+  (when (> count 0)
+    (define max-start (max 0 (- count *forest-visible-height*)))
+    (set! *forest-window-start*
+          (cond
+            [(equal? direction 'up) (max 0 (- *forest-window-start* amount))]
+            [(equal? direction 'down) (min max-start (+ *forest-window-start* amount))]
+            [else *forest-window-start*]))
+    (when (< *forest-cursor* *forest-window-start*)
+      (set! *forest-cursor* *forest-window-start*))
+    (when (> *forest-cursor* (+ *forest-window-start* (- *forest-visible-height* 1)))
+      (set! *forest-cursor*
+            (min (- count 1)
+                 (+ *forest-window-start* (- *forest-visible-height* 1)))))))
+
+(define (forest-handle-focused-mouse-event state rect event)
+  (if rect
+      (cond
+        [(not (mouse-event? event)) #f]
+        [(forest-mouse-left-down? event)
+         (if (forest-mouse-inside-panel? rect event)
+             (begin
+               (forest-select-visible-mouse-row! event)
+               event-result/consume)
+             (begin
+               (forest-switch-to-editor!)
+               event-result/ignore-and-close))]
+        [(forest-mouse-scroll? event)
+         (if (forest-mouse-inside-panel? rect event)
+             (begin
+               (set! *forest-pending-g?* #f)
+               (set! *forest-pending-z?* #f)
+               (forest-clear-jump!)
+               (forest-scroll-window!
+                (forest-config-scroll-lines)
+                (if (equal? (event-mouse-kind event) *forest-mouse-scroll-up*) 'up 'down))
+               event-result/consume)
+             (begin
+               (forest-switch-to-editor!)
+               event-result/ignore-and-close))]
+        [else
+         (if (forest-mouse-inside-panel? rect event)
+             event-result/consume
+             event-result/ignore)])
+      #f))
+
 (define (forest-render-focus-separator! frame x h style)
   (when *forest-focused*
     (let loop ([y 0])
@@ -657,7 +790,8 @@
         (loop (+ y 1))))))
 
 (define (forest-render-bg state rect frame)
-  (define w (min *forest-width* (area-width rect)))
+  (set! *forest-last-rect* rect)
+  (define w (forest-panel-width rect))
   (define h (area-height rect))
   (define x0 (forest-panel-x0 rect w))
   (define separator-x (if (equal? *forest-side* 'right) x0 (+ x0 (- w 1))))
@@ -744,8 +878,16 @@
   (forest-render-focus-separator! frame separator-x h text-style))
 
 (define (forest-handle-event-bg state event)
-  ;; makes the editor receive events while the panel is unfocused
-  event-result/ignore)
+  (if (and (not *forest-focused*)
+           (forest-mouse-left-down? event)
+           (forest-mouse-inside-panel? *forest-last-rect* event))
+      (begin
+        (set! *forest-focused* #t)
+        (forest-select-visible-mouse-row! event)
+        (push-component! (forest-make-fg-component))
+        event-result/consume)
+      ;; makes the editor receive events while the panel is unfocused
+      event-result/ignore))
 
 (struct ForestFgState ())
 
@@ -797,27 +939,31 @@
 (define (forest-handle-event-command state event)
   (define ch (key-event-char event))
   (cond
-    [(key-event-down? event) (set! *forest-pending-g?* #f) (forest-cursor-down!) event-result/consume]
-    [(key-event-up? event) (set! *forest-pending-g?* #f) (forest-cursor-up!) event-result/consume]
-    [(key-event-enter? event) (set! *forest-pending-g?* #f) (forest-activate!)]
+    [(key-event-down? event) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-cursor-down!) event-result/consume]
+    [(key-event-up? event) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-cursor-up!) event-result/consume]
+    [(key-event-enter? event) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-activate!)]
     [(key-event-tab? event)
      (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
      (define entry (forest-current-entry))
      (when (and entry (is-dir? (car entry))) (forest-toggle-dir! (car entry)))
      event-result/consume]
 
     [(key-event-escape? event)
      (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
      (forest-switch-to-editor!)
      event-result/close] ; pops fg only; bg stays visible
 
     [(and (char? ch) (equal? ch #\/))
      (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
      (forest-enter-search!)
      event-result/consume]
 
     [(key-event-backspace? event)
      (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
      (forest-clear-search!)
      event-result/consume]
 
@@ -826,9 +972,11 @@
      event-result/consume]
     [(and *forest-pending-g?* (char? ch) (equal? ch #\e))
      (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
      (forest-cursor-bottom!)
      event-result/consume]
     [(and (char? ch) (equal? ch #\g))
+     (set! *forest-pending-z?* #f)
      (if *forest-pending-g?*
          (begin
            (set! *forest-pending-g?* #f)
@@ -837,32 +985,47 @@
      event-result/consume]
     [(and (char? ch) (equal? ch #\G))
      (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
      (forest-cursor-bottom!)
      event-result/consume]
 
-    [(and (char? ch) (equal? ch #\j)) (set! *forest-pending-g?* #f) (forest-cursor-down!) event-result/consume]
-    [(and (char? ch) (equal? ch #\k)) (set! *forest-pending-g?* #f) (forest-cursor-up!) event-result/consume]
+    [(and *forest-pending-z?* (char? ch) (equal? ch #\z))
+     (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
+     (forest-center-cursor!)
+     event-result/consume]
+    [(and (char? ch) (equal? ch #\z))
+     (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #t)
+     event-result/consume]
+
+    [(and (char? ch) (equal? ch #\j)) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-cursor-down!) event-result/consume]
+    [(and (char? ch) (equal? ch #\k)) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-cursor-up!) event-result/consume]
 
     [(and (char? ch) (equal? ch #\q))
      (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
      (forest-close!)
      event-result/close] ; pops fg; forest-close! already popped bg
 
-    [(and (char? ch) (equal? ch #\n)) (set! *forest-pending-g?* #f) (forest-prompt-create!) event-result/consume]
-    [(and (char? ch) (equal? ch #\r)) (set! *forest-pending-g?* #f) (forest-prompt-rename!) event-result/consume]
-    [(and (char? ch) (equal? ch #\d)) (set! *forest-pending-g?* #f) (forest-prompt-delete!) event-result/consume]
-    [(and (char? ch) (equal? ch #\R)) (set! *forest-pending-g?* #f) (forest-refresh-all!) event-result/consume]
+    [(and (char? ch) (equal? ch #\n)) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-prompt-create!) event-result/consume]
+    [(and (char? ch) (equal? ch #\r)) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-prompt-rename!) event-result/consume]
+    [(and (char? ch) (equal? ch #\d)) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-prompt-delete!) event-result/consume]
+    [(and (char? ch) (equal? ch #\R)) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-refresh-all!) event-result/consume]
 
-    [(and (char? ch) (or (equal? ch #\+) (equal? ch #\=))) (set! *forest-pending-g?* #f) (forest-wider!) event-result/consume]
-    [(and (char? ch) (equal? ch #\-)) (set! *forest-pending-g?* #f) (forest-narrower!) event-result/consume]
+    [(and (char? ch) (or (equal? ch #\+) (equal? ch #\=))) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-wider!) event-result/consume]
+    [(and (char? ch) (equal? ch #\-)) (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) (forest-narrower!) event-result/consume]
 
-    [else (set! *forest-pending-g?* #f) event-result/consume])) ; block unknown keys from editor while focused
+    [else (set! *forest-pending-g?* #f) (set! *forest-pending-z?* #f) event-result/consume])) ; block unknown keys from editor while focused
 
 (define (forest-handle-event-fg state event)
-  (cond
-    [*forest-jump-active?* (forest-handle-event-jump state event)]
-    [*forest-typing?* (forest-handle-event-typing state event)]
-    [else (forest-handle-event-command state event)]))
+  (let ([mouse-result (forest-handle-focused-mouse-event state *forest-last-rect* event)])
+    (if mouse-result
+        mouse-result
+        (cond
+          [*forest-jump-active?* (forest-handle-event-jump state event)]
+          [*forest-typing?* (forest-handle-event-typing state event)]
+          [else (forest-handle-event-command state event)]))))
 
 (define (forest-make-bg-component)
   (new-component! "forest-bg"
@@ -890,6 +1053,8 @@
      (set! *forest-query* "")
      (set! *forest-search-results* '())
      (set! *forest-typing?* #f)
+     (set! *forest-pending-g?* #f)
+     (set! *forest-pending-z?* #f)
      (forest-clear-jump!)
      (forest-build-tree!)
      (forest-reveal-current-file!)
